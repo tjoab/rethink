@@ -7,7 +7,13 @@ import numpy as np
 
 @dataclass
 class RolloutTraceRecorder:
-    """Telemetry recorder that captures enviroment and policy details during rollout."""
+    """
+    Telemetry recorder that captures enviroment and policy details during rollout.
+
+    For a rollout of T env steps: `obs` has T + 1 rows (obs[0] is the reset state), while `actions` and
+    `goal_coverage` have T rows, so actions[t] takes obs[t] to obs[t + 1].
+    NOTE: `goal_coverage` is the env's step reward, i.e. clip(coverage / 0.95, 0, 1), not the raw coverage.
+    """
     environment_seed: int
     diffusion_seed: int
     strategy_name: str
@@ -23,6 +29,10 @@ class RolloutTraceRecorder:
     executed_chunk: list[np.ndarray] = field(default_factory=list)
     ensemble_chunks: list[np.ndarray] = field(default_factory=list)
     success: bool = False
+
+
+    def record_initial_observation(self, observation: np.ndarray) -> None:
+        self.obs.append(observation.astype(np.float32))
 
 
     def record_env_step(self, observation: np.ndarray, action: np.ndarray, coverage: float) -> None:
