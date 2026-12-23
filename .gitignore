@@ -1,11 +1,16 @@
+# environment + python
 .venv/
 __pycache__/
 *.pyc
+.ipynb_checkpoints/
+
+# data, checkpoints, rollouts (large, regenerable)
 data/
+runs/
 wandb/
 *.pt
 *.ckpt
-.ipynb_checkpoints/
+*.npz
+
+# macOS
 .DS_Store
-**/.DS_Store
-.DS_Store?
