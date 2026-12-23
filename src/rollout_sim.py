@@ -129,8 +129,7 @@ def run_rollout_sim(
         num_inference_steps=policy.num_inference_steps,
         max_steps=max_steps
     )
-    recorder.record_env_step(observation=format_sim_observations(env_obs, cfg), 
-                             action=np.zeros(2, dtype=np.float32), coverage=0.0)
+    recorder.record_initial_observation(format_sim_observations(env_obs, cfg))
 
     n_total_steps = 0
     n_planning_cycles = 0
@@ -331,7 +330,12 @@ def main() -> None:
     if args.config is not None:
         with open(args.config, 'r') as f:
             override_dict = json.load(f)
+        # The network is already built from the checkpoint, so only these sections can still take effect
+        unsupported = set(override_dict) - {"diffusion", "replanning"}
+        if unsupported:
+            raise ValueError(f"--config can only override 'diffusion' and 'replanning' at rollout time, got {sorted(unsupported)}")
         cfg = Config.from_checkpoint_with_override(cfg.to_dict(), override_dict)
+        policy.set_sampler(cfg.diffusion)
     
     # Global CLI overrides
     if args.sampler is not None or args.steps is not None:
@@ -371,9 +375,11 @@ def main() -> None:
     
     
     for rule, rule_name in replanning_strategies_to_run:
-        logger.info(f"Evaluating {rule_name}:")
-        
-        traces_out_dir = out_dir / "traces" / f"{rule_name}_{sampler_tag}_n{args.n_rollouts}"
+        # Everything that changes the numbers goes in the name, so different runs can never overwrite or mix
+        run_name = f"{rule_name}_{sampler_tag}_{Path(args.ckpt).stem}{'-raw' if args.raw else ''}_seeds{seeds[0]}-{seeds[-1]}"
+        logger.info(f"Evaluating {run_name}:")
+
+        traces_out_dir = out_dir / "traces" / run_name
         traces_out_dir.mkdir(parents=True, exist_ok=True)
         
         summary, rollouts = run_rollout_batch(
@@ -386,7 +392,7 @@ def main() -> None:
         )
         log_batch_summary(summary)
 
-        save_path = out_dir / f"{rule_name}_{sampler_tag}_n{args.n_rollouts}.json"
+        save_path = out_dir / f"{run_name}.json"
         metadata = {
             "ckpt": str(args.ckpt), 
             "eval_args": vars(args),   
