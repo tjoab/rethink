@@ -15,7 +15,7 @@ class DataConfig:
 
     val_frac: float = 0.1
     split_seed: int = 0
-    preload: bool = False
+    preload: bool = True
 
     box_lo: float = 0.0
     box_hi: float = 512.0

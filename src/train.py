@@ -376,13 +376,17 @@ def main() -> None:
     p.add_argument("--batch-size", type=int, default=None, help="Override batch size")
     args = p.parse_args()
 
-    # Load config/override defaults
+    # Load config/override defaults. When resuming, the checkpoint's own config is the base, otherwise the
+    # LR schedule + num_steps would silently fall back to the defaults (and config.json would be overwritten)
+    override_dict = {}
     if args.config is not None:
         with open(args.config, 'r') as f:
             override_dict = json.load(f)
-        cfg = Config.from_dict(override_dict)
+    if args.resume is not None:
+        checkpoint_config = torch.load(args.resume, map_location="cpu", weights_only=True, mmap=True)["config"]
+        cfg = Config.from_checkpoint_with_override(checkpoint_config, override_dict)
     else:
-        cfg = Config()
+        cfg = Config.from_dict(override_dict)
 
     # Some manual CLI overrides
     if args.num_steps is not None:
