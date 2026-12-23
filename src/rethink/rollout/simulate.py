@@ -17,11 +17,11 @@ import gym_pusht  # noqa: F401  (registers gym_pusht/PushT-v0)
 import numpy as np
 import torch
 
-from config import Config, DiffusionConfig
-from diffusion import DiffusionPolicy
-from replanning import ReplanningStrategy, FixedReplanning
-from train import load_policy, set_all_seeds
-from rollout_trace import RolloutTraceRecorder, get_rollout_trace_path
+from rethink.config import Config, DiffusionConfig
+from rethink.policy.diffusion import DiffusionPolicy
+from rethink.rules import ReplanningStrategy, FixedReplanning
+from rethink.policy.train import load_policy, set_all_seeds
+from rethink.rollout.trace import RolloutTraceRecorder, get_rollout_trace_path
 
 import logging
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ logging.basicConfig(
     handlers=[logging.StreamHandler()],
     force=True
 )
-logging.getLogger("src").setLevel(logging.INFO)
+logging.getLogger("rethink").setLevel(logging.INFO)
 
 ENV_ID = "gym_pusht/PushT-v0"
 MAX_ROLLOUT_STEPS = 300  # the gym-pusht default; the reference eval uses a similar cap

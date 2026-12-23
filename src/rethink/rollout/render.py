@@ -9,8 +9,8 @@ import imageio.v2 as imageio
 import numpy as np
 from PIL import Image, ImageDraw
 
-from rollout_sim import ENV_ID
-from rollout_trace import RolloutTrace 
+from rethink.rollout.simulate import ENV_ID
+from rethink.rollout.trace import RolloutTrace 
 
 
 def transform_coordinates(xy: np.ndarray, scale: float) -> list[tuple[float, float]]:

@@ -14,9 +14,9 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from config import Config
-from dataset import PushTKeypointsDataset, split_episodes
-from diffusion import DiffusionPolicy, evaluate_loss, EMA
+from rethink.config import Config
+from rethink.policy.data import PushTKeypointsDataset, split_episodes
+from rethink.policy.diffusion import DiffusionPolicy, evaluate_loss, EMA
 
 import logging
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ logging.basicConfig(
     handlers=[logging.StreamHandler()],
     force=True
 )
-logging.getLogger("src").setLevel(logging.INFO)
+logging.getLogger("rethink").setLevel(logging.INFO)
 
 
 # ------------------------------------------------------

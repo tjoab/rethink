@@ -6,9 +6,9 @@ from torch.utils.data import DataLoader
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 
-from config import Config, DiffusionConfig
-from model import ConditionalUnet1D
-from normalizer import BoxNormalizer
+from rethink.config import Config, DiffusionConfig
+from rethink.policy.network import ConditionalUnet1D
+from rethink.policy.normalizer import BoxNormalizer
 
 import copy
 
