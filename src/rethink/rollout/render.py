@@ -1,124 +1,95 @@
+"""
+Replays recorded rollouts as a video. Several can be shown side by side.
+
+    python -m rethink.rollout.render --traces <one>.npz <another>.npz --labels "one" "another" --out comparison.mp4
+"""
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
 
-import gymnasium as gym
-import gym_pusht  # noqa: F401
 import imageio.v2 as imageio
 import numpy as np
 from PIL import Image, ImageDraw
 
-from rethink.rollout.simulate import ENV_ID
-from rethink.rollout.trace import RolloutTrace 
+from rethink.rollout.simulate import flatten_observation, make_env
+from rethink.rollout.trace import RolloutTrace
+from rethink.runtime import configure_logging
+
+logger = logging.getLogger(__name__)
+FRAME_SIZE = 512
+WORLD_SIZE = 512.0
+CAPTION_HEIGHT = 40
+NEW_PLANS_COLOR = (42, 111, 187, 70)
+CHOSEN_PLAN_COLOR = (217, 115, 26, 255)
+LARGEST_REPLAY_ERROR = 0.01  # px. The simulator is deterministic, so more than this means the trace is wrong
 
 
-def transform_coordinates(xy: np.ndarray, scale: float) -> list[tuple[float, float]]:
-    return [(float(x * scale), float(y * scale)) for x, y in xy]
+def _draw_plan(draw: ImageDraw.ImageDraw, plan: np.ndarray, color: tuple, width: int) -> None:
+    points = [tuple(point * FRAME_SIZE / WORLD_SIZE) for point in plan if np.isfinite(point).all()]
+    if len(points) > 1:
+        draw.line(points, fill=color, width=width)
 
 
-def render_trace_to_video(
-    trace_path: str | Path, 
-    output_video_path: str | Path, 
-    fps: int = 10, 
-    max_ensemble_lines: int = 16
-) -> None:
-    trace = RolloutTrace.load(trace_path)
-    
-    env = gym.make(
-        ENV_ID, 
-        obs_type="environment_state_agent_pos", 
-        render_mode="rgb_array",
-        max_episode_steps=trace.max_steps
-    )
-    env.reset(seed=trace.environment_seed)
+def render_frames(trace: RolloutTrace, label: str = "") -> list[np.ndarray]:
+    """One frame per env step: the scene, the plans that were on offer (blue) and the one being followed (orange)."""
+    env = make_env(trace.max_steps, render_mode="rgb_array")
+    env.reset(seed=trace.layout_seed)
 
     frames = []
-    worst_observation_drift = 0.0
+    for step in range(trace.n_steps + 1):
+        scene = Image.fromarray(env.render()).resize((FRAME_SIZE, FRAME_SIZE)).convert("RGBA")
+        overlay = Image.new("RGBA", scene.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        decision = int(np.searchsorted(trace.decision_steps, step, side="right")) - 1
+        if decision >= 0 and step < trace.n_steps:
+            actions_since = step - int(trace.decision_steps[decision])
+            for plan in trace.new_plans[decision]:
+                _draw_plan(draw, plan[actions_since:], NEW_PLANS_COLOR, 2)
+            _draw_plan(draw, trace.chosen_plans[decision][actions_since:], CHOSEN_PLAN_COLOR, 3)
 
-    # Replay loop across the recorded actions in the trace
-    for t, action in enumerate(trace.actions):
-        frame = env.render()
-        h, w = frame.shape[:2]
-        scale = w / 512.0
-        
-        # Find which replanning cycle was active at time step t
-        k = int(np.searchsorted(trace.replan_indices, t, side="right")) - 1
-        k = max(0, k)
-        
-        cycle_start_step = int(trace.replan_indices[k])
-        elapsed_in_cycle = t - cycle_start_step
-        action_horizon = int(trace.action_horizons[k])
+        frame = Image.new("RGB", (FRAME_SIZE, FRAME_SIZE + CAPTION_HEIGHT), "white")
+        frame.paste(Image.alpha_composite(scene, overlay).convert("RGB"), (0, CAPTION_HEIGHT))
+        score = trace.scores[step - 1] if step else 0.0
+        is_done = trace.success and step == trace.n_steps
+        ImageDraw.Draw(frame).text((8, 6), f"{label}\nstep {step}   score {score:.2f}{'   SOLVED' if is_done else ''}", fill="black")
+        frames.append(np.asarray(frame))
 
-        base_image = Image.fromarray(frame).convert("RGBA")
-        overlay_layer = Image.new("RGBA", base_image.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay_layer)
-
-        # Draw ensemble uncertainty dispersion if its available
-        if trace.ensemble_chunks.ndim == 4 and k < len(trace.ensemble_chunks):
-            for sample_trajectory in trace.ensemble_chunks[k][:max_ensemble_lines]:
-                draw.line(
-                    transform_coordinates(sample_trajectory[elapsed_in_cycle:], scale),
-                    fill=(42, 111, 187, 70), 
-                    width=2
-                )
-
-        # Draw planned vs executed action chunks
-        if k < len(trace.executed_chunk):
-            executed_chunk = trace.executed_chunk[k]
-            # Remaining full plan
-            draw.line(
-                transform_coordinates(executed_chunk[elapsed_in_cycle:], scale),
-                fill=(217, 115, 26, 90), 
-                width=3
-            )
-            # Portion committed to execution before next replan
-            if elapsed_in_cycle < action_horizon:
-                draw.line(
-                    transform_coordinates(executed_chunk[elapsed_in_cycle:action_horizon], scale),
-                    fill=(217, 115, 26, 255), 
-                    width=3
-                )
-
-        current_coverage = trace.goal_coverage[t - 1] if t > 0 else 0.0
-        status_text = (
-            f"Step {t} | Replan {k} | Executing {elapsed_in_cycle + 1}/{action_horizon} | "
-            f"Coverage: {current_coverage:.2f}"
-        )
-        draw.text((8, 8), status_text, fill=(0, 0, 0, 255))
-
-        composited_frame = Image.alpha_composite(base_image, overlay_layer).convert("RGB")
-        frames.append(np.asarray(composited_frame))
-
-        # Step environment forward and check simulation determinism drift
-        obs_dict, *_ = env.step(action)
-        replay_obs = np.concatenate([
-            np.asarray(obs_dict["agent_pos"]).ravel(),
-            np.asarray(obs_dict["environment_state"]).ravel()
-        ])
-        
-        if t + 1 < len(trace.obs):
-            drift = float(np.abs(replay_obs - trace.obs[t + 1]).max())
-            worst_observation_drift = max(worst_observation_drift, drift)
-
+        if step < trace.n_steps:
+            env_observation, *_ = env.step(trace.actions[step])
+            error = np.abs(flatten_observation(env_observation) - trace.observations[step + 1]).max()
+            if error > LARGEST_REPLAY_ERROR:
+                raise RuntimeError(f"the replay left the recorded path at step {step + 1} (off by {error:.2f} px)")
     env.close()
-    
-    print(f"Replay max |obs error| vs recorded: {worst_observation_drift:.4f}")
-    
-    output_video_path = Path(output_video_path)
-    output_video_path.parent.mkdir(parents=True, exist_ok=True)
-    imageio.mimsave(output_video_path, frames, fps=fps, codec="libx264", out_pixel_format="yuv420p")
-    print(f"Successfully wrote video to {output_video_path} ({len(frames)} frames | Success: {trace.success})")
+    return frames
+
+
+def write_video(columns: list[list[np.ndarray]], path: str | Path, fps: int, max_frames: int | None = None) -> int:
+    """Rollouts that finish early hold their last frame."""
+    n_frames = min(max(len(frames) for frames in columns), max_frames or 10**9)
+    video = [np.hstack([frames[min(i, len(frames) - 1)] for frames in columns]) for i in range(n_frames)]
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    imageio.mimsave(path, video, fps=fps, codec="libx264", out_pixel_format="yuv420p")
+    return n_frames
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--trace", required=True, type=str, help="Path to rollout_{env_seed}_{diff_seed}.npz file")
-    parser.add_argument("--out", required=True, type=str, help="Path to output .mp4 file")
-    parser.add_argument("--fps", type=int, default=10, help="Video frame rate")
-    args = parser.parse_args()
+    p = argparse.ArgumentParser()
+    p.add_argument("--traces", nargs="+", required=True, help="One or more rollout_*.npz files.")
+    p.add_argument("--labels", nargs="+", default=None, help="A caption for each trace.")
+    p.add_argument("--out", required=True, help="Path of the .mp4 to write.")
+    p.add_argument("--fps", type=int, default=20)
+    p.add_argument("--max-frames", type=int, default=None)
+    args = p.parse_args()
+    configure_logging()
+    labels = args.labels or [""] * len(args.traces)
+    if len(labels) != len(args.traces):
+        p.error("give one label per trace")
 
-    render_trace_to_video(args.trace, args.out, fps=args.fps)
+    columns = [render_frames(RolloutTrace.load(path), label) for path, label in zip(args.traces, labels)]
+    n_frames = write_video(columns, args.out, args.fps, args.max_frames)
+    logger.info(f"{n_frames} frames written to {args.out}")
 
 
 if __name__ == "__main__":
