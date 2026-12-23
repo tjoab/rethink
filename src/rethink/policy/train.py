@@ -1,106 +1,36 @@
+"""
+Trains the diffusion policy on human demonstrations.
+
+    python -m rethink.policy.train --config configs/policy_all_206_demos.json
+    python -m rethink.policy.train --resume runs/<run>/last.pt
+"""
 from __future__ import annotations
 
 import argparse
 import csv
 import datetime
 import json
+import logging
 import math
-import os
 import time
 from pathlib import Path
-import random
-import numpy as np
 
 import torch
 from torch.utils.data import DataLoader
 
 from rethink.config import Config
-from rethink.policy.data import PushTKeypointsDataset, split_episodes
-from rethink.policy.diffusion import DiffusionPolicy, evaluate_loss, EMA
+from rethink.policy.checkpoint import save_atomically
+from rethink.policy.data import make_loaders
+from rethink.policy.diffusion import DiffusionPolicy, EMA, evaluate_loss
+from rethink.runtime import configure_logging, resolve_device, set_all_seeds
 
-import logging
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
-
-logging.basicConfig(
-    level=logging.WARNING,
-    format="[%(levelname)s] %(message)s",
-    handlers=[logging.StreamHandler()],
-    force=True
-)
-logging.getLogger("rethink").setLevel(logging.INFO)
-
-
-# ------------------------------------------------------
-# General helpers
-# ------------------------------------------------------
- 
-def resolve_device(device_name: str | None = "auto") -> torch.device:
-    allowed_devices = {"auto", "cpu", "cuda", "mps"}
-
-    if device_name is None:
-        device_name = "auto"
-        
-    if device_name not in allowed_devices:
-        raise ValueError(f"Invalid device '{device_name}'. Must be one of: {', '.join(sorted(allowed_devices))}")
-
-    if device_name != "auto":
-        return torch.device(device_name)
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
- 
- 
-def set_all_seeds(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-
-
-# ------------------------------------------------------
-# Data falvoured helpers
-# ------------------------------------------------------
-
-def make_loaders(cfg: Config) -> tuple[DataLoader, DataLoader]:
-    logger.info('Creating dataloaders.')
-    train_ids, val_ids = split_episodes(cfg.data.val_frac, cfg.data.split_seed)
-
-    common_ds_params = dict(obs_horizon=cfg.data.obs_horizon, 
-                            pred_horizon=cfg.data.pred_horizon,
-                            fps=cfg.data.fps,
-                            preload=cfg.data.preload)
-    train_ds = PushTKeypointsDataset(episodes=train_ids, **common_ds_params)
-    val_ds = PushTKeypointsDataset(episodes=val_ids, **common_ds_params)
-
-    logger.info(f"       Episodes: {len(train_ids)} train / {len(val_ids)} val | Windows: {len(train_ds)} train / {len(val_ds)} val")
-
-    if cfg.data.preload:
-        num_workers = 0
-        if cfg.train.num_workers > 0:
-            logger.info(f"       Dataset is preloaded in memory. Overriding num_workers from {cfg.train.num_workers} to 0.")
-    else:
-        num_workers = cfg.train.num_workers
-
-
-    train_loader = DataLoader(
-        train_ds, batch_size=cfg.train.batch_size, shuffle=True, drop_last=True,
-        num_workers=num_workers, persistent_workers=num_workers > 0,
-        generator=torch.Generator().manual_seed(cfg.train.seed)
-    )
-    val_loader = DataLoader(val_ds, batch_size=cfg.train.batch_size, shuffle=False, num_workers=0)
-    return train_loader, val_loader
 
 
 def _cycle_loader(loader: DataLoader):
     while True:
         yield from loader
 
-
-# ------------------------------------------------------
-# Logging and I/O falvoured helpers
-# ------------------------------------------------------
 
 class CsvLog:
     def __init__(self, path: str | Path, fields: list[str], append: bool = False) -> None:
@@ -123,34 +53,6 @@ class CsvLog:
 
     def close(self) -> None:
         self._file.close()
-
-
-def _atomic_save(obj: dict, path: str | Path) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    
-    torch.save(obj, tmp)
-    os.replace(tmp, path)
-
-
-def load_policy(path: str | Path, device: str = 'auto', use_ema: bool = True) -> tuple[DiffusionPolicy, Config]:
-    """
-    Rebuilds the diffusion policy from any checkpoint placing it on `device` in eval mode.
-    Loads the EMA shadow weights into the model when `use_ema=True`.
-    """
-    path = Path(path)
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    cfg = Config.from_dict(checkpoint["config"])
-
-    key = "ema_model" if use_ema else "policy"
-    if key not in checkpoint:
-        raise KeyError(f"{path} has no '{key}' weights")
-    
-    policy = DiffusionPolicy.from_config(cfg)
-    policy.load_state_dict(checkpoint[key])
-    policy.to(resolve_device(device)).eval()
-    return policy, cfg
 
 
 # ------------------------------------------------------
@@ -256,9 +158,9 @@ class Trainer:
 
 
     def _save_checkpoints(self, snapshot: bool) -> None:
-        _atomic_save(self._export_resumable_state(), self.out_dir / "last.pt")
+        save_atomically(self._export_resumable_state(), self.out_dir / "last.pt")
         if snapshot:
-            _atomic_save(self._export_weights_only(), self.out_dir / f"snap_{self.step:07d}.pt")
+            save_atomically(self._export_weights_only(), self.out_dir / f"snap_{self.step:07d}.pt")
 
 
     # Validation runner
@@ -282,7 +184,9 @@ class Trainer:
             return
         
         train_log = CsvLog(self.out_dir / "train_log.csv", ["step", "loss", "lr", "grad_norm", "steps_per_sec"], append=(self.step > 0))
-        val_log = CsvLog(self.out_dir / "val_log.csv", ["step", "val_loss_raw", "val_loss_ema"], append=(self.step > 0))
+        val_log = None
+        if self.val_loader is not None:
+            val_log = CsvLog(self.out_dir / "val_log.csv", ["step", "val_loss_raw", "val_loss_ema"], append=(self.step > 0))
 
         train_iter = _cycle_loader(self.train_loader)
         self.policy.train()
@@ -340,16 +244,16 @@ class Trainer:
 
                 is_last_step = self.step == train_cfg.num_steps
 
-                if self.step % train_cfg.val_every == 0 or is_last_step:
+                if self.val_loader is not None and (self.step % train_cfg.val_every == 0 or is_last_step):
                     val_loss_raw, val_loss_ema = self._validate()
                     val_log.write({"step": self.step, "val_loss_raw": val_loss_raw, "val_loss_ema": val_loss_ema})
                     logger.info(f"       Val loss: Raw {val_loss_raw:.4f} | EMA {val_loss_ema:.4f}")
                     
                     if val_loss_ema < self.best_val_loss:
                         self.best_val_loss = val_loss_ema
-                        _atomic_save(self._export_weights_only(), self.out_dir / "best_val_ema.pt")
-                        logger.info(f"       Saving model weights associated with best val loss {self.best_val_loss:.4f} at {self.out_dir / "best_val_ema.pt"}")
-                        
+                        save_atomically(self._export_weights_only(), self.out_dir / "best_val_ema.pt")
+                        logger.info(f"       Saving model weights associated with best val loss {self.best_val_loss:.4f}")
+
                     t_log = time.perf_counter()  
 
                 if self.step % train_cfg.ckpt_every == 0 or is_last_step:
@@ -358,12 +262,13 @@ class Trainer:
 
         except KeyboardInterrupt:
             self._save_checkpoints(snapshot=False)
-            logger.warning("Training interupted. Saving current state for resumption.")
+            logger.warning("Training interrupted. Saving current state for resumption.")
         finally:
             train_log.close()
-            val_log.close()
+            if val_log is not None:
+                val_log.close()
 
-        logger.info(f'Training complete at step {self.step}. Outputs can be foundin {self.out_dir}')
+        logger.info(f"Training complete at step {self.step}. Outputs can be found in {self.out_dir}")
 
 
 
@@ -375,6 +280,7 @@ def main() -> None:
     p.add_argument("--num-steps", type=int, default=None, help="Override number of training steps")
     p.add_argument("--batch-size", type=int, default=None, help="Override batch size")
     args = p.parse_args()
+    configure_logging()
 
     # Load config/override defaults. When resuming, the checkpoint's own config is the base, otherwise the
     # LR schedule + num_steps would silently fall back to the defaults (and config.json would be overwritten)

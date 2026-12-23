@@ -18,10 +18,11 @@ import numpy as np
 import torch
 
 from rethink.config import Config, DiffusionConfig
+from rethink.policy.checkpoint import load_policy
 from rethink.policy.diffusion import DiffusionPolicy
 from rethink.rules import ReplanningStrategy, FixedReplanning
-from rethink.policy.train import load_policy, set_all_seeds
 from rethink.rollout.trace import RolloutTraceRecorder, get_rollout_trace_path
+from rethink.runtime import set_all_seeds
 
 import logging
 logger = logging.getLogger(__name__)
