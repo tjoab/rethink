@@ -1,12 +1,17 @@
-import random
-import torch
-from torch.utils.data import Dataset
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
+"""Human demonstrations, cut into training examples: (recent observations, the actions the human took next)."""
+from __future__ import annotations
 
 import logging
-logging.getLogger("lerobot.utils.import_utils").setLevel(logging.ERROR) 
+import random
+
+import torch
+from torch.utils.data import DataLoader, Dataset
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+from rethink.config import Config
+
+logging.getLogger("lerobot.utils.import_utils").setLevel(logging.ERROR)
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
 
 
 def split_episodes(
@@ -23,6 +28,8 @@ def split_episodes(
     rng = random.Random(seed)
     rng.shuffle(episode_ids)
     n_val = int(n_episodes * val_frac)
+    if val_frac > 0 and n_val == 0:
+        raise ValueError(f"val_frac={val_frac} holds out none of the {n_episodes} demos. Set it to 0 to train without validation")
 
     train_ids, val_ids = episode_ids[n_val:], episode_ids[:n_val]
     return train_ids, val_ids
@@ -113,3 +120,33 @@ class PushTKeypointsDataset(Dataset):
         if self._preloaded_data is not None:
             return {key: tensor[idx] for key, tensor in self._preloaded_data.items()}
         return self._load_item(idx)
+
+
+def make_loaders(cfg: Config) -> tuple[DataLoader, DataLoader | None]:
+    logger.info('Creating dataloaders.')
+    train_ids, val_ids = split_episodes(cfg.data.val_frac, cfg.data.split_seed)
+
+    common_ds_params = dict(obs_horizon=cfg.data.obs_horizon, 
+                            pred_horizon=cfg.data.pred_horizon,
+                            fps=cfg.data.fps,
+                            preload=cfg.data.preload)
+    train_ds = PushTKeypointsDataset(episodes=train_ids, **common_ds_params)
+    val_ds = PushTKeypointsDataset(episodes=val_ids, **common_ds_params) if val_ids else None
+
+    logger.info(f"       Episodes: {len(train_ids)} train / {len(val_ids)} val | Windows: {len(train_ds)} train / {len(val_ds) if val_ds else 0} val")
+
+    if cfg.data.preload:
+        num_workers = 0
+        if cfg.train.num_workers > 0:
+            logger.info(f"       Dataset is preloaded in memory. Overriding num_workers from {cfg.train.num_workers} to 0.")
+    else:
+        num_workers = cfg.train.num_workers
+
+
+    train_loader = DataLoader(
+        train_ds, batch_size=cfg.train.batch_size, shuffle=True, drop_last=True,
+        num_workers=num_workers, persistent_workers=num_workers > 0,
+        generator=torch.Generator().manual_seed(cfg.train.seed)
+    )
+    val_loader = DataLoader(val_ds, batch_size=cfg.train.batch_size, shuffle=False, num_workers=0) if val_ds else None
+    return train_loader, val_loader

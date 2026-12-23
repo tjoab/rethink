@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import copy
+
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -8,9 +10,7 @@ from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 
 from rethink.config import Config, DiffusionConfig
 from rethink.policy.network import ConditionalUnet1D
-from rethink.policy.normalizer import BoxNormalizer
 
-import copy
 
 # ---------------------------------------------------------
 # Helpers for noise sampling within the diffusion policy
@@ -42,6 +42,22 @@ def _draw_noise(shape, *, device, dtype, generator):
 def _draw_t(high, shape, *, device, generator):
     gdev = generator.device if generator is not None else device
     return torch.randint(0, high, shape, device=gdev, generator=generator).to(device)
+
+
+
+class BoxNormalizer(nn.Module):
+    """Maps a known coordinate box [lo, hi] <-> [-1, 1]."""
+    def __init__(self, lo: float = 0.0, hi: float = 512.0) -> None:
+        super().__init__()
+        scale = 2.0 / (hi - lo)
+        self.register_buffer("scale", torch.tensor(scale))
+        self.register_buffer("offset", torch.tensor(-1.0 - lo * scale))
+
+    def normalize(self, x: torch.Tensor) -> torch.Tensor:
+        return x * self.scale + self.offset
+
+    def unnormalize(self, x: torch.Tensor) -> torch.Tensor:
+        return (x - self.offset) / self.scale
 
 
 
@@ -146,7 +162,7 @@ class DiffusionPolicy(nn.Module):
 
     # Main helper for sampling --> generates random noise and diffuses it into the the predicted future actions
     @torch.no_grad()
-    def sample(self, obs: torch.Tensor,n_samples: int = 1,generator: torch.Generator | None = None) -> torch.Tensor:
+    def sample(self, obs: torch.Tensor, n_samples: int = 1, generator: torch.Generator | None = None) -> torch.Tensor:
         B = obs.shape[0]
         previous_observations = self._generate_cond(obs).repeat_interleave(n_samples, dim=0)
 
