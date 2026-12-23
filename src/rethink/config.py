@@ -31,8 +31,9 @@ class DataConfig:
     def __post_init__(self) -> None:
         if self.obs_horizon < 1 or self.pred_horizon < 1:
             raise ValueError("obs_horizon and pred_horizon must be >= 1")
-        if not (0.0 < self.val_frac < 1.0):
-            raise ValueError(f"val_frac must be in (0, 1), got {self.val_frac}")
+        # 0 trains on every demo, without any validation
+        if not (0.0 <= self.val_frac < 1.0):
+            raise ValueError(f"val_frac must be in [0, 1), got {self.val_frac}")
         if self.box_hi <= self.box_lo:
             raise ValueError("box_hi must be > box_lo")
 
@@ -104,7 +105,6 @@ class TrainConfig:
     device: str = "auto"
  
     # data loading
-    cache_dataset: bool = True
     num_workers: int = 0
  
     # bookkeeping (in optimizer steps)
@@ -113,6 +113,10 @@ class TrainConfig:
     val_every: int = 1000
     val_max_batches: int | None = None
     ckpt_every: int = 5000
+
+    def __post_init__(self) -> None:
+        if self.val_every < 1:
+            raise ValueError(f"val_every must be at least 1, got {self.val_every}. To train without validation, set val_frac to 0")
 
 
 @dataclass
@@ -161,7 +165,8 @@ class Config:
             data=DataConfig(**plain_dict.get("data", {})),
             unet=UNetConfig(**plain_dict.get("unet", {})),
             diffusion=DiffusionConfig(**plain_dict.get("diffusion", {})),
-            train=TrainConfig(**plain_dict.get("train", {})),
+            # Checkpoints from before this setting was removed still carry it
+            train=TrainConfig(**{k: v for k, v in plain_dict.get("train", {}).items() if k != "cache_dataset"}),
             replanning=ReplanningConfig.from_dict(plain_dict.get("replanning", {}))
         )
 
