@@ -120,31 +120,11 @@ class TrainConfig:
 
 
 @dataclass
-class FixedReplanningConfig:
-    action_horizon: int = 8
-    action_horizon_sweep: tuple[int, ...] = (2, 4, 6, 8, 12, 16)
-
-
-@dataclass
-class ReplanningConfig:
-    default_strategy: str = "fixed" 
-    fixed: FixedReplanningConfig = field(default_factory=FixedReplanningConfig)
-
-    @classmethod
-    def from_dict(cls, plain_dict: dict) -> ReplanningConfig:
-        return cls(
-            default_strategy=plain_dict.get("default_strategy", "fixed"),
-            fixed=FixedReplanningConfig(**plain_dict.get("fixed", {}))
-        )
-
-
-@dataclass
 class Config:
     data: DataConfig = field(default_factory=DataConfig)
     unet: UNetConfig = field(default_factory=UNetConfig)
     diffusion: DiffusionConfig = field(default_factory=DiffusionConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
-    replanning: ReplanningConfig = field(default_factory=ReplanningConfig)
  
     def __post_init__(self) -> None:
         pred_horizon = self.data.pred_horizon
@@ -161,14 +141,8 @@ class Config:
  
     @classmethod
     def from_dict(cls, plain_dict: dict) -> Config:
-        return cls(
-            data=DataConfig(**plain_dict.get("data", {})),
-            unet=UNetConfig(**plain_dict.get("unet", {})),
-            diffusion=DiffusionConfig(**plain_dict.get("diffusion", {})),
-            # Checkpoints from before this setting was removed still carry it
-            train=TrainConfig(**{k: v for k, v in plain_dict.get("train", {}).items() if k != "cache_dataset"}),
-            replanning=ReplanningConfig.from_dict(plain_dict.get("replanning", {}))
-        )
+        sections = {"data": DataConfig, "unet": UNetConfig, "diffusion": DiffusionConfig, "train": TrainConfig}
+        return cls(**{name: sections[name](**settings) for name, settings in plain_dict.items()})
 
     @classmethod
     def from_checkpoint_with_override(cls, base_dict: dict, override_dict: dict) -> Config:

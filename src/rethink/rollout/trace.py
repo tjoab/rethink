@@ -1,150 +1,68 @@
+"""Everything that happened in one rollout, for statistics, videos and learning from it later."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+
 import numpy as np
 
 
 @dataclass
-class RolloutTraceRecorder:
-    """
-    Telemetry recorder that captures enviroment and policy details during rollout.
-
-    For a rollout of T env steps: `obs` has T + 1 rows (obs[0] is the reset state), while `actions` and
-    `goal_coverage` have T rows, so actions[t] takes obs[t] to obs[t + 1].
-    NOTE: `goal_coverage` is the env's step reward, i.e. clip(coverage / 0.95, 0, 1), not the raw coverage.
-    """
-    environment_seed: int
-    diffusion_seed: int
-    strategy_name: str
-    n_samples: int
-    num_inference_steps: int
-    max_steps: int
-    
-    obs: list[np.ndarray] = field(default_factory=list)
-    actions: list[np.ndarray] = field(default_factory=list)
-    goal_coverage: list[float] = field(default_factory=list)
-    replan_indices: list[int] = field(default_factory=list)
-    action_horizons: list[int] = field(default_factory=list)
-    executed_chunk: list[np.ndarray] = field(default_factory=list)
-    ensemble_chunks: list[np.ndarray] = field(default_factory=list)
-    success: bool = False
-
-
-    def record_initial_observation(self, observation: np.ndarray) -> None:
-        self.obs.append(observation.astype(np.float32))
-
-
-    def record_env_step(self, observation: np.ndarray, action: np.ndarray, coverage: float) -> None:
-        self.obs.append(observation.astype(np.float32))
-        self.actions.append(action.astype(np.float32))
-        self.goal_coverage.append(float(coverage))
-
-
-    def record_replan_event(self, step: int, action_horizon: int, samples: np.ndarray) -> None:
-        self.replan_indices.append(step)
-        self.action_horizons.append(action_horizon)
-        self.executed_chunk.append(samples[0].astype(np.float32))
-        
-        if samples.shape[0] > 1:
-            self.ensemble_chunks.append(samples.astype(np.float32))
-
-
-    def save(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        action_dim = self.executed_chunk[0].shape[-1] if self.executed_chunk else 2
-        
-        np.savez_compressed(
-            path,
-            environment_seed=self.environment_seed,
-            diffusion_seed=self.diffusion_seed,
-            strategy_name=np.array(self.strategy_name),
-            n_samples=self.n_samples,
-            num_inference_steps=self.num_inference_steps,
-            max_steps=self.max_steps,
-            success=self.success,
-            obs=np.stack(self.obs),
-            actions=np.stack(self.actions) if self.actions else np.zeros((0, action_dim), np.float32),
-            goal_coverage=np.asarray(self.goal_coverage, dtype=np.float32),
-            replan_indices=np.asarray(self.replan_indices, dtype=np.int32),
-            action_horizons=np.asarray(self.action_horizons, dtype=np.int32),
-            executed_chunk=np.stack(self.executed_chunk) if self.executed_chunk else np.zeros((0,), np.float32),
-            ensemble_chunks=np.stack(self.ensemble_chunks) if self.ensemble_chunks else np.zeros((0,), np.float32),
-        )
-
-
-@dataclass
 class RolloutTrace:
-    """Trace object to load for offline replay, eval and comparisons."""
-    environment_seed: int
-    diffusion_seed: int
-    strategy_name: str
-    n_samples: int
-    num_inference_steps: int
+    """
+    The recording of one rollout: what the robot saw and did at every step, and which plans it chose from at every decision.
+
+    There are T env steps and D decisions. actions[t] takes observations[t] to observations[t + 1].
+    A score is the env's step reward, clip(coverage / 0.95, 0, 1), so 1 means solved.
+    """
+    layout_seed: int
+    noise_seed: int
     max_steps: int
     success: bool
-    obs: np.ndarray
-    actions: np.ndarray
-    goal_coverage: np.ndarray
-    replan_indices: np.ndarray
-    action_horizons: np.ndarray
-    executed_chunk: np.ndarray
-    ensemble_chunks: np.ndarray  # empty if n_samples == 1
+
+    observations: np.ndarray       # (T + 1, obs_dim), starting with the reset state
+    actions: np.ndarray            # (T, action_dim)
+    scores: np.ndarray             # (T,)
+
+    decision_steps: np.ndarray     # (D,), the env step each decision was made at
+    action_horizons: np.ndarray    # (D,), how many actions of the chosen plan were to be run
+    chosen_plans: np.ndarray       # (D, pred_horizon, action_dim), padded with NaN if the current plan was kept
+    kept_current_plan: np.ndarray  # (D,), True where the robot kept following the plan it already had
+    new_plans: np.ndarray          # (D, new_plans, pred_horizon, action_dim)
 
     @property
-    def steps_taken(self) -> int:
+    def n_steps(self) -> int:
         return len(self.actions)
 
     @property
-    def time_to_success(self) -> int:
-        return self.steps_taken if self.success else self.max_steps
+    def n_decisions(self) -> int:
+        return len(self.decision_steps)
 
-    def max_goal_coverage_up_to(self, cutoff_step: int) -> float:
-        c = self.goal_coverage[:cutoff_step]
-        return float(c.max()) if len(c) else 0.0
+    def solved_within(self, step_limit: int) -> bool:
+        return self.success and self.n_steps <= step_limit
 
-    def count_replan_cycles_up_to(self, cutoff_step: int) -> int:
-        return int((self.replan_indices < cutoff_step).sum())
+    def steps_to_success(self, step_limit: int) -> int:
+        """Counts an unsolved rollout as the full step limit."""
+        return self.n_steps if self.solved_within(step_limit) else step_limit
 
-    def calculate_cumulative_forward_passes_up_to(self, cutoff_step: int) -> int:
-        return self.count_replan_cycles_up_to(cutoff_step) * self.n_samples * self.num_inference_steps
+    def best_score_within(self, step_limit: int) -> float:
+        """The metric behind the Push-T numbers in the Diffusion Policy paper."""
+        return float(self.scores[:step_limit].max(initial=0.0))
+
+    def save(self, folder: str | Path) -> Path:
+        path = Path(folder) / f"rollout_{self.layout_seed}_{self.noise_seed}.npz"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(path, **vars(self))
+        return path
 
     @classmethod
-    def load(cls, path: str | Path) -> "RolloutTrace":
-        data = np.load(path, allow_pickle=False)
-        return cls(
-            environment_seed=int(data["environment_seed"]),
-            diffusion_seed=int(data["diffusion_seed"]),
-            strategy_name=str(data["strategy_name"]),
-            n_samples=int(data["n_samples"]),
-            num_inference_steps=int(data["num_inference_steps"]),
-            max_steps=int(data["max_steps"]),
-            success=bool(data["success"]),
-            obs=data["obs"],
-            actions=data["actions"],
-            goal_coverage=data["goal_coverage"],
-            replan_indices=data["replan_indices"],
-            action_horizons=data["action_horizons"],
-            executed_chunk=data["executed_chunk"],
-            ensemble_chunks=data["ensemble_chunks"],
-        )
+    def load(cls, path: str | Path) -> RolloutTrace:
+        with np.load(path, allow_pickle=False) as data:
+            return cls(**{name: data[name].item() if data[name].ndim == 0 else data[name] for name in data.files})
 
 
-def get_rollout_trace_path(run_dir: Path, environment_seed: int, diffusion_seed: int) -> Path:
-    return run_dir / f"rollout_{environment_seed}_{diffusion_seed}.npz"
-
-
-def load_single_rollout_trace(run_dir: str | Path, environment_seed: int, diffusion_seed: int) -> RolloutTrace:
-    path = get_rollout_trace_path(Path(run_dir), environment_seed, diffusion_seed)
-    if not path.exists():
-        raise FileNotFoundError(f"No rollout trace found at {path}")
-    return RolloutTrace.load(path)
-
-
-def load_rollout_traces(run_dir: str | Path) -> list[RolloutTrace]:
-    run_dir = Path(run_dir)
-    trace_files = sorted(run_dir.glob("rollout_*.npz"))
-    if not trace_files:
-        raise FileNotFoundError(f"No rollout traces found in {run_dir}")
-    return [RolloutTrace.load(f) for f in trace_files]
-
+def load_traces(folder: str | Path) -> list[RolloutTrace]:
+    paths = sorted(Path(folder).glob("rollout_*.npz"))
+    if not paths:
+        raise FileNotFoundError(f"no rollout traces in {folder}")
+    return [RolloutTrace.load(path) for path in paths]
