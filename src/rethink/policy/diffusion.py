@@ -35,7 +35,10 @@ def get_extra_step_kwargs(cfg: DiffusionConfig) -> dict:
 
 # Using torch generators here so that noise draws are actually replicable. 
 # The resulting noise is then moved over to to where ever the model is running.
+# A list of generators gives every batch row its own noise stream, independent of the rest of the batch.
 def _draw_noise(shape, *, device, dtype, generator):
+    if isinstance(generator, list):
+        return torch.stack([torch.randn(shape[1:], dtype=dtype, generator=g) for g in generator]).to(device)
     gdev = generator.device if generator is not None else device
     return torch.randn(shape, device=gdev, dtype=dtype, generator=generator).to(device)
 
@@ -162,7 +165,9 @@ class DiffusionPolicy(nn.Module):
 
     # Main helper for sampling --> generates random noise and diffuses it into the the predicted future actions
     @torch.no_grad()
-    def sample(self, obs: torch.Tensor, n_samples: int = 1, generator: torch.Generator | None = None) -> torch.Tensor:
+    def sample(
+        self, obs: torch.Tensor, n_samples: int = 1, generator: torch.Generator | list[torch.Generator] | None = None
+    ) -> torch.Tensor:
         B = obs.shape[0]
         previous_observations = self._generate_cond(obs).repeat_interleave(n_samples, dim=0)
 
