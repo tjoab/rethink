@@ -2383,6 +2383,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "ipykernel" },
+    { name = "scipy" },
 ]
 
 [package.metadata]
@@ -2400,7 +2401,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "ipykernel", specifier = ">=7.3.0" }]
+dev = [
+    { name = "ipykernel", specifier = ">=7.3.0" },
+    { name = "scipy", specifier = ">=1.18.1" },
+]
 
 [[package]]
 name = "safetensors"
