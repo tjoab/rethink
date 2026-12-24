@@ -1,7 +1,8 @@
 """
 Compares rules on the same layouts and the same noise.
 
-    python -m rethink.evaluate --policy runs/<run>/last.pt --rules timer:replan_every=6 variance:threshold=0.4
+    python -m rethink.evaluate --policy runs/<run>/last.pt --critic runs/<run>/critic.pt \\
+        --rules timer:replan_every=6 variance:threshold=0.4 critic:new_plans=1 critic:new_plans=8
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ def format_interval(interval: tuple[float, float, float], as_percent: bool = Fal
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--policy", required=True, help="Policy checkpoint.")
+    p.add_argument("--critic", default=None, help="Critic checkpoint, for the critic rule.")
     p.add_argument("--rules", nargs="+", required=True, help="For example timer:replan_every=6. The first one is what the others are compared with.")
     p.add_argument("--split", choices=list(LAYOUT_SPLITS), default="dev", help="Which starting layouts to use.")
     p.add_argument("--first-layout", type=int, default=0, help="Where in the split to start.")
@@ -48,15 +50,16 @@ def main() -> None:
     if args.split == "test" and not args.final:
         p.error("the test split is for the final evaluation only. Pass --final if the method is frozen.")
 
-    rules = {text: parse_rule(text) for text in args.rules}
+    rules = {text: parse_rule(text, args.critic) for text in args.rules}
     specs = [
         RolloutSpec(layout_seed, noise_seed)
         for layout_seed in get_layout_seeds(args.split, args.n_layouts, args.first_layout) for noise_seed in range(args.attempts_per_layout)
     ]
     # Everything that changes the numbers is part of the path, so different runs never overwrite each other
     layouts = f"{args.split}_{args.first_layout}-{args.first_layout + args.n_layouts - 1}_x{args.attempts_per_layout}"
+    critic = f"_{Path(args.critic).stem}" if args.critic else ""
     base_dir = Path(args.out) if args.out else Path(args.policy).parent / "evaluations"
-    out_dir = base_dir / f"{Path(args.policy).stem}_{args.sampler}{args.sampler_steps}_{layouts}"
+    out_dir = base_dir / f"{Path(args.policy).stem}{critic}_{args.sampler}{args.sampler_steps}_{layouts}"
 
     reference = None
     with RolloutPool(dict(path=args.policy, sampler=args.sampler, sampler_steps=args.sampler_steps), args.workers) as pool:

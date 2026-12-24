@@ -14,6 +14,7 @@ LAYOUT_SPLITS = {
     "paper": 100_000,     # the original paper's range
     "dev": 200_000,       # for developing and choosing settings
     "test": 300_000,      # for the final evaluation
+    "practice": 400_000,  # for rollouts that the critic learns from
 }
 LAYOUTS_PER_SPLIT = 100_000
 
