@@ -11,6 +11,7 @@ wandb/
 *.pt
 *.ckpt
 *.npz
+!experiments/results/*.npz
 
 # macOS
 .DS_Store
