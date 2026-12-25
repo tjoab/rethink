@@ -34,10 +34,10 @@ SAMPLING_BATCH_SIZE = 32  # changing this changes the results slightly, see samp
 # Simulator
 # ----------------------------------------------------------------
 
-def make_env(max_steps: int = MAX_ROLLOUT_STEPS, render_mode: str | None = None) -> gym.Env:
+def make_env(max_steps: int = MAX_ROLLOUT_STEPS) -> gym.Env:
     # "environment_state_agent_pos" is the keypoint observation that matches lerobot/pusht_keypoints
     return gym.make(
-        ENV_ID, obs_type="environment_state_agent_pos", render_mode=render_mode, max_episode_steps=max_steps, disable_env_checker=True
+        ENV_ID, obs_type="environment_state_agent_pos", max_episode_steps=max_steps, disable_env_checker=True
     )
 
 
