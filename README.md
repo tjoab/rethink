@@ -51,6 +51,19 @@ git clone https://github.com/tjoab/rethink.git && cd rethink
 uv sync
 ```
 
+### Try it without training
+
+Downloads the trained models from [Hugging Face](https://huggingface.co/tjoab/rethink-pusht) (70 MB) and compares the critic with a timer. Takes about 2 minutes on an M4 Pro:
+
+```bash
+uv run hf download tjoab/rethink-pusht policy.pt critic.pt --local-dir runs/main_policy
+
+uv run python -m rethink.evaluate --policy runs/main_policy/policy.pt --critic runs/main_policy/critic.pt \
+    --rules timer:replan_every=8 critic:new_plans=8
+```
+
+### Train it yourself
+
 ```bash
 # 1. train the policy (~3 h on an M4 Pro)
 uv run python -m rethink.policy.train --config configs/policy_all_206_demos.json
@@ -66,14 +79,18 @@ uv run python -m rethink.evaluate --policy runs/<run>/last.pt --critic runs/<run
     --rules timer:replan_every=8 critic:new_plans=1 critic:new_plans=8
 ```
 
-`evaluate` records every rollout, so you can watch any of them:
+### Watch it
+
+`evaluate` records every rollout, so you can turn any of them into a video:
 
 ```bash
 uv run python -m rethink.rollout.render --traces <one>.npz <another>.npz \
     --labels "timer" "critic" --zoom --out comparison.mp4
 ```
 
-To try your own idea of when to replan, add one small class to [`rules.py`](src/rethink/rules.py).
+### Add your own rule
+
+Have another idea for when to replan? It takes one small class in [`rules.py`](src/rethink/rules.py), and `evaluate` can compare it with the rest.
 
 ## Experiments
 
